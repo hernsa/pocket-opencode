@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import type { Update } from "grammy/types";
 import { createBot, type OcApi } from "./bot";
 import type { PromptOpts } from "../opencode/client";
-import { POCKET_SYSTEM_PROMPT } from "../pocket-prompt";
 import type { StateStore, OverrideKey } from "../state";
 import type { AppConfig } from "../config";
 
@@ -160,8 +159,10 @@ describe("bot prompt relay", () => {
     ctx.bundle.handleEvent({ type: "message.updated", properties: { info: { id: "msg_a1", role: "assistant" } } } as never);
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { part: { sessionID: "sess-1", type: "text", messageID: "msg_a1" }, delta: "hello " } });
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { part: { sessionID: "sess-1", type: "text", messageID: "msg_a1" }, delta: "world" } });
+    await Bun.sleep(0);
     expect(sent.filter((s) => s.method === "editMessageText").length).toBeGreaterThanOrEqual(1);
     ctx.bundle.handleEvent({ type: "session.idle", properties: { sessionID: "sess-1" } });
+    await Bun.sleep(0);
     const final = sent.find((s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("hello world"));
     expect(final).toBeDefined();
     expect(sent.some((s) => s.method === "sendMessage" && JSON.stringify(s.args).includes("done"))).toBe(false);
@@ -175,16 +176,17 @@ describe("bot prompt relay", () => {
     expect(ctx.client.calls.some((c) => c.includes("anthropic") && c.includes("build"))).toBe(true);
   });
 
-  test("relay sends pocket-mode system prompt with every prompt", async () => {
+  test("relay gives each prompt an OpenCode input ID", async () => {
     ctx.state.setPairing(111);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "go"));
-    expect(ctx.client.lastPromptOpts?.system).toBe(POCKET_SYSTEM_PROMPT);
+    expect(ctx.client.lastPromptOpts?.inputId).toMatch(/^msg_[a-f0-9]+$/);
   });
 
   test("session.error finalizes and reports", async () => {
     ctx.state.setPairing(111);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "go"));
     ctx.bundle.handleEvent({ type: "session.error", properties: { sessionID: "sess-1", message: "boom" } });
+    await Bun.sleep(0);
     expect(sent.some((s) => JSON.stringify(s.args).includes("boom"))).toBe(true);
   });
 
@@ -198,6 +200,7 @@ describe("bot prompt relay", () => {
         error: { name: "APIError", data: { message: "pre-consume quota failed", statusCode: 403 } },
       },
     });
+    await Bun.sleep(0);
     expect(sent.some((s) => JSON.stringify(s.args).includes("pre-consume quota failed"))).toBe(true);
   });
 
@@ -212,12 +215,13 @@ describe("bot prompt relay", () => {
           'Failed query: insert into "part" ("id", "message_id") values (?, ?) on conflict do update set "data" = ?params: prt_abc123,msg_xyz',
       },
     });
+    await Bun.sleep(0);
     const err = sent.find(
-      (s) => s.method === "sendMessage" && JSON.stringify(s.args).includes("storage error"),
+      (s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("storage error"),
     );
     expect(err).toBeDefined();
     const raw = sent.find(
-      (s) => s.method === "sendMessage" && JSON.stringify(s.args).includes("prt_abc123"),
+      (s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("prt_abc123"),
     );
     expect(raw).toBeUndefined();
   });
@@ -332,6 +336,7 @@ describe("echo protection + live deltas (v1.18.6 shape)", () => {
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "what model are u?"));
     ctx.bundle.handleEvent({ type: "message.updated", properties: { info: { id: "msg_u1", role: "user" } } } as never);
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { sessionID: "sess-1", part: { type: "text", text: "what model are u?", sessionID: "sess-1", messageID: "msg_u1", id: "p1" } } });
+    await Bun.sleep(0);
     expect(sent.filter((s) => s.method === "editMessageText").length).toBe(0);
   });
 
@@ -339,6 +344,7 @@ describe("echo protection + live deltas (v1.18.6 shape)", () => {
     ctx.state.setPairing(111);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "hi"));
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { sessionID: "sess-1", part: { type: "text", text: "echo echo", sessionID: "sess-1", messageID: "msg_unknown", id: "p9" } } });
+    await Bun.sleep(0);
     expect(sent.filter((s) => s.method === "editMessageText").length).toBe(0);
   });
 
@@ -347,6 +353,7 @@ describe("echo protection + live deltas (v1.18.6 shape)", () => {
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "hi"));
     ctx.bundle.handleEvent({ type: "message.updated", properties: { info: { id: "msg_a1", role: "assistant" } } } as never);
     ctx.bundle.handleEvent({ type: "message.part.delta", properties: { sessionID: "sess-1", messageID: "msg_a1", partID: "p2", field: "text", delta: "I am Nemotron" } });
+    await Bun.sleep(0);
     expect(sent.some((s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("I am Nemotron"))).toBe(true);
   });
 
@@ -355,8 +362,10 @@ describe("echo protection + live deltas (v1.18.6 shape)", () => {
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "hi"));
     ctx.bundle.handleEvent({ type: "message.updated", properties: { info: { id: "msg_a1", role: "assistant" } } } as never);
     ctx.bundle.handleEvent({ type: "message.part.delta", properties: { sessionID: "sess-1", messageID: "msg_a1", field: "reasoning", delta: "thinking..." } });
+    await Bun.sleep(0);
     expect(sent.filter((s) => s.method === "editMessageText").length).toBe(0);
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { sessionID: "sess-1", part: { type: "text", text: "I am Nemotron by NVIDIA", sessionID: "sess-1", messageID: "msg_a1", id: "p2" } } });
+    await Bun.sleep(0);
     expect(sent.some((s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("I am Nemotron by NVIDIA"))).toBe(true);
   });
 });
@@ -373,6 +382,7 @@ describe("bot streaming last mile (real opencode shape)", () => {
         part: { type: "text", text: "I am Muse Spark 1.2, built by Meta.", sessionID: "sess-1", messageID: "msg_m1", id: "p1" },
       },
     });
+    await Bun.sleep(0);
     const edit = sent.find((s) => s.method === "editMessageText");
     expect(edit).toBeDefined();
     expect(JSON.stringify(edit!.args)).toContain("Muse Spark");
@@ -386,6 +396,7 @@ describe("bot streaming last mile (real opencode shape)", () => {
       type: "message.part.updated",
       properties: { part: { sessionID: "sess-1", type: "text", messageID: "msg_a9" }, delta: "hello " },
     });
+    await Bun.sleep(0);
     expect(sent.some((s) => s.method === "editMessageText")).toBe(true);
   });
 
@@ -407,6 +418,19 @@ describe("bot streaming last mile (real opencode shape)", () => {
 });
 
 describe("session browser", () => {
+  test("/cd clears the prior directory and invalidates its session buttons", async () => {
+    ctx.cfg.projects.push({ name: "api", path: "C:/code/api" });
+    ctx.state.setPairing(111);
+    ctx.state.setOverride(111, "workdir", "C:/old");
+    await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/session"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("sess:sess-a"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("cd:api"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("sessuse:sess-a"));
+    expect(ctx.state.getSession(111, "C:/code/api")).toBeUndefined();
+    await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "run in the selected project"));
+    expect(ctx.client.calls).toContain("createSession:C:/code/api:");
+  });
+
   test("/session lists sessions as inline keyboard", async () => {
     ctx.state.setPairing(111);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/session"));
@@ -425,6 +449,9 @@ describe("session browser", () => {
 
   test("sessuse makes the tapped session active for the directory", async () => {
     ctx.state.setPairing(111);
+    await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/session"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("sess:sess-b"));
+    sent.length = 0;
     await ctx.bundle.bot.handleUpdate(cbUpdate("sessuse:sess-b"));
     expect(ctx.state.getSession(111, "C:/code/web")).toBe("sess-b");
     expect(sent.some((s) => JSON.stringify(s.args).includes("switched to session"))).toBe(true);
@@ -433,6 +460,9 @@ describe("session browser", () => {
   test("sessinfo shows session details", async () => {
     ctx.state.setPairing(111);
     ctx.state.setSession(111, "C:/code/web", "sess-a");
+    await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/session"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("sess:sess-a"));
+    sent.length = 0;
     await ctx.bundle.bot.handleUpdate(cbUpdate("sessinfo:sess-a"));
     const msg = sent.find((s) => JSON.stringify(s.args).includes("sess-a"));
     expect(msg).toBeDefined();
@@ -441,6 +471,9 @@ describe("session browser", () => {
 
   test("rename flow: sessren then next text renames instead of prompting", async () => {
     ctx.state.setPairing(111);
+    await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/session"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("sess:sess-a"));
+    sent.length = 0;
     await ctx.bundle.bot.handleUpdate(cbUpdate("sessren:sess-a"));
     expect(sent.some((s) => JSON.stringify(s.args).includes("send the new title"))).toBe(true);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "better name"));
@@ -469,6 +502,7 @@ describe("thinking chains", () => {
     ctx.bundle.handleEvent({ type: "message.part.delta", properties: { sessionID: "sess-1", messageID: "msg_a1", field: "reasoning", delta: "the bug" } });
     ctx.bundle.handleEvent({ type: "message.part.delta", properties: { sessionID: "sess-1", messageID: "msg_a1", field: "text", delta: "fixed it" } });
     ctx.bundle.handleEvent({ type: "session.idle", properties: { sessionID: "sess-1" } });
+    await Bun.sleep(0);
     const think = sent.find((s) => JSON.stringify(s.args).includes("let me think about"));
     expect(think).toBeDefined();
     expect(JSON.stringify(think!.args)).toContain("let me think about the bug");
@@ -493,6 +527,7 @@ describe("full-answer delivery", () => {
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { sessionID: "sess-1", part: { type: "text", text: "first part", sessionID: "sess-1", messageID: "msg_m1", id: "p1" } } });
     ctx.bundle.handleEvent({ type: "message.part.updated", properties: { sessionID: "sess-1", part: { type: "text", text: "second part", sessionID: "sess-1", messageID: "msg_m2", id: "p2" } } });
     ctx.bundle.handleEvent({ type: "session.idle", properties: { sessionID: "sess-1" } });
+    await Bun.sleep(0);
     const final = sent.find((s) => s.method === "editMessageText" && JSON.stringify(s.args).includes("first part") && JSON.stringify(s.args).includes("second part"));
     expect(final).toBeDefined();
   });
@@ -557,6 +592,7 @@ describe("full-answer delivery", () => {
   test("pnew:0 creates a session in the chosen directory", async () => {
     ctx.state.setPairing(111);
     await ctx.bundle.bot.handleUpdate(textUpdate(111, 111, "/project"));
+    await ctx.bundle.bot.handleUpdate(cbUpdate("pdir:0"));
     await ctx.bundle.bot.handleUpdate(cbUpdate("pnew:0"));
     expect(ctx.client.calls.some((c) => c === "createSession:C:/x:")).toBe(true);
     expect(ctx.state.getSession(111, "C:/x")).toBe("sess-1");

@@ -1,14 +1,14 @@
 use axum::{
-    extract::{Path, Request, State, WebSocketUpgrade},
+    extract::{Path, Request, State},
     http::{header, StatusCode},
     middleware,
-    response::{IntoResponse, Response},
+    response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tracing::{error, info, warn};
+use tracing::{error, warn};
 
 use crate::api_client::{ApiClient, Auth, PromptRequest};
 use crate::serve_manager::ServeManager;
@@ -18,30 +18,24 @@ use crate::serve_manager::ServeManager;
 pub struct AppState {
     pub manager: Arc<ServeManager>,
     pub api: ApiClient,
-    pub manager_token: Option<String>,
+    manager_token: String,
 }
 
 impl AppState {
-    pub fn new(port: u16, serve_binary: Vec<String>, auth: Auth, manager_token: Option<String>) -> Self {
-        Self {
-            manager: Arc::new(ServeManager::new(port, serve_binary)),
-            api: ApiClient::new(port, auth),
+    pub fn new(port: u16, serve_binary: Vec<String>, auth: Auth, manager_token: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(!manager_token.trim().is_empty(), "POCKET_MANAGER_TOKEN is required");
+        let api = ApiClient::new(port, auth);
+        Ok(Self {
+            manager: Arc::new(ServeManager::new(port, serve_binary, api.clone())),
+            api,
             manager_token,
-        }
-    }
-
-    /// Ensure opencode serve is running (logs error but does not abort startup).
-    pub async fn ensure_running(&self) {
-        match self.manager.ensure_running().await {
-            Ok(()) => info!("opencode serve is healthy"),
-            Err(e) => error!("failed to start opencode serve: {}", e),
-        }
+        })
     }
 }
 
 /// Build the axum router with all routes.
 pub fn serve_app(state: AppState) -> Router {
-    let token = state.manager_token.clone();
+    let expected = format!("Bearer {}", state.manager_token);
 
     // Restrict CORS to same-origin (127.0.0.1) — never permissive on a control plane.
     let cors = tower_http::cors::CorsLayer::new()
@@ -55,7 +49,7 @@ pub fn serve_app(state: AppState) -> Router {
         .route("/sessions", get(list_sessions_handler).post(create_session_handler))
         .route(
             "/sessions/{session_id}/prompt",
-            post(prompt_handler).get(prompt_ws_handler),
+            post(prompt_handler),
         )
         .route("/sessions/{session_id}/diff", get(diff_handler))
         .route(
@@ -64,20 +58,13 @@ pub fn serve_app(state: AppState) -> Router {
         )
         .route("/models", get(models_handler))
         .route("/agents", get(agents_handler))
-        // Bearer-token auth middleware (no-op when POCKET_MANAGER_TOKEN is unset)
         .layer(middleware::from_fn(move |request: Request, next: middleware::Next| {
-            let token = token.clone();
+            let expected = expected.clone();
             async move {
-                if let Some(t) = &token {
-                    let expected = format!("Bearer {}", t);
-                    let auth = request
-                        .headers()
-                        .get(header::AUTHORIZATION)
-                        .and_then(|v| v.to_str().ok());
-                    if auth != Some(expected.as_str()) {
-                        warn!("manager API request rejected: missing or invalid bearer token");
-                        return Err(StatusCode::UNAUTHORIZED);
-                    }
+                let auth = request.headers().get(header::AUTHORIZATION).and_then(|value| value.to_str().ok());
+                if auth != Some(expected.as_str()) {
+                    warn!("manager API request rejected: missing or invalid bearer token");
+                    return Err(StatusCode::UNAUTHORIZED);
                 }
                 Ok(next.run(request).await)
             }
@@ -146,7 +133,7 @@ pub struct SessionSummary {
     pub title: Option<String>,
 }
 
-/// POST /sessions/{id}/prompt — send a prompt (non-streaming, returns full response).
+/// POST /sessions/{id}/prompt — admit a queued prompt.
 #[derive(Deserialize)]
 pub struct PromptBody {
     pub text: String,
@@ -163,14 +150,13 @@ async fn prompt_handler(
     Path(session_id): Path<String>,
     Json(body): Json<PromptBody>,
 ) -> Result<String, StatusCode> {
+    if body.system.is_some() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let prompt_req = PromptRequest {
-        parts: vec![crate::api_client::PromptPart {
-            r#type: "text".to_string(),
-            text: body.text,
-        }],
+        text: body.text,
         model: body.model,
         agent: body.agent,
-        system: body.system,
     };
     match state.api.prompt(&session_id, &prompt_req).await {
         Ok(text) => Ok(text),
@@ -179,25 +165,6 @@ async fn prompt_handler(
             Err(StatusCode::INTERNAL_SERVER_ERROR)
         }
     }
-}
-
-/// GET /sessions/{id}/prompt — WebSocket for streaming prompt events.
-async fn prompt_ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-    Path(session_id): Path<String>,
-) -> Response {
-    info!("websocket prompt for session {}", session_id);
-    ws.on_upgrade(move |socket| {
-        let api = state.api.clone();
-        async move {
-            // For WS streaming we currently just acknowledge the connection.
-            // Full streaming prompt body would need to be sent by client over WS first.
-            let _ = api;
-            let _ = session_id;
-            let _ = socket;
-        }
-    })
 }
 
 /// GET /sessions/{id}/diff — get diff.

@@ -1,6 +1,6 @@
 # pocket-opencode
 
-A Telegram bot daemon that runs on your Windows PC and lets you drive the local [opencode](https://opencode.ai) agent from your phone: send prompts, switch models/agents/projects, watch responses stream into a single Telegram message, approve tool permissions, and inspect diffs — all with zero open ports (Telegram long polling only).
+A Telegram bot daemon that runs on your Windows PC and lets you drive the local [opencode](https://opencode.ai) agent from your phone: send prompts, switch models/agents/projects, watch responses stream into a single Telegram message, approve tool permissions, and inspect diffs — using Telegram long polling and loopback connections on the PC.
 
 ## How it works
 
@@ -8,8 +8,8 @@ A Telegram bot daemon that runs on your Windows PC and lets you drive the local 
 Telegram (your phone)
    │  long polling
    ▼
-pocket-opencode daemon (Bun + grammY)
-   │  HTTP + SSE (localhost only)
+pocket-opencode daemon (Bun + grammY + SQLite)
+   │  HTTP + SSE (127.0.0.1)
    ▼
 opencode serve --port 4096
    ▼
@@ -18,8 +18,8 @@ your projects
 
 ## Requirements
 
-- [Bun](https://bun.sh) ≥ 1.1
-- `opencode` CLI on your PATH (`opencode --version` works)
+- [Bun](https://bun.sh) 1.4.5
+- [OpenCode CLI 2.2.1](https://github.com/anomalyco/opencode/releases/tag/v2.2.1). Put it on PATH or set `POCKET_OPENCODE_BINARY` to its full executable path.
 - A Telegram bot token (create a bot via [@BotFather](https://t.me/BotFather))
 - Your Telegram user ID (get it from [@userinfobot](https://t.me/userinfobot))
 
@@ -32,7 +32,7 @@ your projects
    - your project name/path in `"projects"`
 3. `bun run start`
 
-On first start the daemon prints a **6-digit pairing code** in the terminal and the bot replies "Pairing required" to any message. Send `/pair <code>` in Telegram once — the bot is then bound to that chat. Only user IDs in `"allow"` are ever processed; everyone else is silently ignored.
+The daemon prints a **6-digit pairing code** at startup. Each allowlisted account pairs once by sending `/pair <code>` in a private chat with the bot. If OpenCode is already running with a password, set `OPENCODE_PASSWORD` before starting the bot. The daemon reports credential mismatches and leaves the existing process running.
 
 ## Configuration
 
@@ -67,23 +67,24 @@ On first start the daemon prints a **6-digit pairing code** in the terminal and 
 | `/model` | pick a model (inline keyboard) |
 | `/agent` | pick an agent (inline keyboard) |
 | `/think <low\|medium\|high\|max>` | store a thinking-level preference |
-| `/cd` | switch project (inline keyboard; sessions kept per project) |
+| `/cd` | switch to a configured project |
+| `/project`, `/session` | browse projects or sessions |
 | `/stop` | abort the current run |
 | `/undo` | revert opencode's last change |
 | `/diff` | show changed files (+additions/-deletions) |
 
 ## Streaming
 
-opencode emits `message.part.updated` SSE events; the daemon coalesces deltas (~1.2 s cadence) and edits one Telegram message in place — no message spam. `session.idle` finalizes the message; `permission.updated` surfaces an Allow/Deny inline keyboard wired to opencode's permission API.
+The bot follows OpenCode's `/api/event` stream. It matches a queued input to its original Telegram chat before relaying text or permission requests. It edits the original reply and sends additional messages if the final text exceeds Telegram's message limit.
 
 ## Thinking levels
 
-`/think` stores your preference and shows it in `/status`. The opencode SDK (1.18.x) does not expose a thinking/reasoning parameter on prompts, so it is applied best-effort wherever opencode supports it.
+`/think` stores your preference and shows it in `/status`. OpenCode controls the active model variant.
 
 ## Security notes
 
-- Hard allowlist: user IDs not in `"allow"` are dropped before any processing.
-- First-run pairing code gates chat control (printed once to the terminal).
+- Only paired private chats with allowlisted Telegram accounts can use the bot. Grant access only to people you trust with the OpenCode installation and its sessions.
+- A permission decision must come from the same account, chat, and message that received the request.
 - opencode is talked to over `127.0.0.1` only; nothing listens on external interfaces.
 - `config.json` (contains your bot token) is gitignored; `*.db` state files too.
 
@@ -94,3 +95,10 @@ bun run start
 ```
 
 Ctrl+C stops the daemon gracefully (bot stops, SQLite closes).
+
+
+## Tests
+
+Run `bun test` and `bun run typecheck`. The integration test drives the bot with two paired Telegram accounts, a local server that speaks the OpenCode 2.2.1 API, and an intercepted Telegram API. It checks the final edited text and its chat and message IDs.
+
+The optional Rust manager is separate from the Telegram bot. Run its tests with `cargo test --locked --manifest-path rust/Cargo.toml`. If you run the manager, set a nonempty `POCKET_MANAGER_TOKEN` and send it as a Bearer token. The manager binds to loopback and stops only the OpenCode child it started. Its prompt endpoint returns the queued input acknowledgment; clients can follow OpenCode's event stream for results.

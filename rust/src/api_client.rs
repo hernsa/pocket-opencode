@@ -1,14 +1,14 @@
 use crate::serve_manager::{HealthState, ServeManager};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tracing::{warn};
+
 
 /// Authentication for the V2 opencode server.
 ///
 /// V2 uses a single password (`OPENCODE_PASSWORD`) instead of V1's
 /// `OPENCODE_SERVER_USERNAME`/`OPENCODE_SERVER_PASSWORD`. Basic auth is sent
 /// with username "opencode" and the configured password.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Auth {
     password: Option<String>,
 }
@@ -45,13 +45,14 @@ pub struct SessionSummary {
 /// Request to create a session.
 #[derive(Debug, Serialize)]
 pub struct CreateSessionRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
 }
 
 /// Response from creating a session.
 #[derive(Debug, Deserialize)]
-pub struct CreateSessionResponse {
-    pub id: String,
+struct Envelope<T> {
+    data: T,
 }
 
 /// Model listing returned by `GET /api/model`.
@@ -63,6 +64,7 @@ pub struct ModelList {
 #[derive(Debug, Deserialize, Serialize)]
 pub struct ModelEntry {
     pub id: String,
+    #[serde(alias = "providerID")]
     pub provider_id: Option<String>,
 }
 
@@ -78,23 +80,11 @@ pub struct AgentEntry {
     pub name: Option<String>,
 }
 
-/// Prompt parts for the V2 API.
-#[derive(Debug, Serialize)]
-pub struct PromptPart {
-    pub r#type: String,
-    pub text: String,
-}
-
-/// Request body for `POST /api/session/{id}/prompt`.
-#[derive(Debug, Serialize)]
+/// Options the manager applies to the upstream session before sending text.
 pub struct PromptRequest {
-    pub parts: Vec<PromptPart>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: String,
     pub model: Option<serde_json::Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system: Option<String>,
 }
 
 /// Client for the opencode V2 HTTP API.
@@ -110,7 +100,7 @@ impl ApiClient {
         Self {
             base_url: format!("http://127.0.0.1:{}", port),
             auth,
-            client: reqwest::Client::new(),
+            client: reqwest::Client::builder().timeout(std::time::Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).build().expect("create HTTP client"),
         }
     }
 
@@ -120,12 +110,12 @@ impl ApiClient {
 
     /// Health check via `GET /api/info`.
     pub async fn health(&self) -> HealthState {
-        match self.client.get(self.url("/api/info")).send().await {
+        match self.auth.apply(self.client.get(self.url("/api/info"))).send().await {
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
                     HealthState::Ok
-                } else if status == reqwest::StatusCode::UNAUTHORIZED {
+                } else if matches!(status, reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN) {
                     HealthState::Auth
                 } else {
                     HealthState::Down
@@ -156,8 +146,8 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(anyhow::anyhow!("create session: HTTP {}", resp.status()));
         }
-        let parsed: CreateSessionResponse = resp.json().await?;
-        Ok(parsed.id)
+        let parsed: Envelope<SessionSummary> = resp.json().await?;
+        Ok(parsed.data.id)
     }
 
     /// List sessions via `GET /api/session`.
@@ -166,15 +156,31 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(anyhow::anyhow!("list sessions: HTTP {}", resp.status()));
         }
-        Ok(resp.json().await?)
+        Ok(resp.json::<Envelope<Vec<SessionSummary>>>().await?.data)
     }
 
     /// Send a prompt via `POST /api/session/{id}/prompt`.
-    /// Returns raw response text (may be SSE stream or JSON).
+    /// Returns the JSON admission response. Events are available from OpenCode.
     pub async fn prompt(&self, session_id: &str, body: &PromptRequest) -> anyhow::Result<String> {
+        if let Some(agent) = &body.agent {
+            self.auth
+                .apply(self.client.post(self.url(&format!("/api/session/{}/agent", session_id))))
+                .json(&serde_json::json!({ "agent": agent }))
+                .send()
+                .await?
+                .error_for_status()?;
+        }
+        if let Some(model) = &body.model {
+            self.auth
+                .apply(self.client.post(self.url(&format!("/api/session/{}/model", session_id))))
+                .json(&serde_json::json!({ "model": model }))
+                .send()
+                .await?
+                .error_for_status()?;
+        }
         let resp = self
             .auth
-            .apply(self.client.post(self.url(&format!("/api/session/{}/prompt", session_id))).json(body))
+            .apply(self.client.post(self.url(&format!("/api/session/{}/prompt", session_id))).json(&serde_json::json!({ "text": body.text, "delivery": "queue" })))
             .send()
             .await?;
         if !resp.status().is_success() {
@@ -191,8 +197,10 @@ impl ApiClient {
             .send()
             .await?;
         if !resp.status().is_success() {
-            warn!("interrupt: HTTP {}", resp.status());
+            anyhow::bail!("interrupt: HTTP {}", resp.status());
         }
+        let result: serde_json::Value = resp.json().await?;
+        anyhow::ensure!(result["interrupted"].as_bool() == Some(true), "OpenCode has no active run to interrupt");
         Ok(())
     }
 
@@ -215,7 +223,7 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(anyhow::anyhow!("list models: HTTP {}", resp.status()));
         }
-        Ok(resp.json().await?)
+        Ok(ModelList { models: resp.json::<Envelope<Vec<ModelEntry>>>().await?.data })
     }
 
     /// List agents via `GET /api/agent`.
@@ -224,7 +232,7 @@ impl ApiClient {
         if !resp.status().is_success() {
             return Err(anyhow::anyhow!("list agents: HTTP {}", resp.status()));
         }
-        Ok(resp.json().await?)
+        Ok(AgentList { agents: resp.json::<Envelope<Vec<AgentEntry>>>().await?.data })
     }
 }
 
@@ -236,9 +244,10 @@ pub struct OpencodeService {
 
 impl OpencodeService {
     pub fn new(port: u16, serve_binary: Vec<String>, auth: Auth) -> Self {
+        let api_client = ApiClient::new(port, auth);
         Self {
-            serve_manager: Arc::new(ServeManager::new(port, serve_binary)),
-            api_client: ApiClient::new(port, auth),
+            serve_manager: Arc::new(ServeManager::new(port, serve_binary, api_client.clone())),
+            api_client,
         }
     }
 
