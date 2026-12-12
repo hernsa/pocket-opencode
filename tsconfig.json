@@ -11,6 +11,6 @@
     "resolveJsonModule": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts"],
+  "include": ["src/**/*.ts", "scripts/smoke.test.ts"],
   "exclude": ["node_modules"]
 }

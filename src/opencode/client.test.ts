@@ -10,44 +10,43 @@ const server = Bun.serve({
     let body: unknown = undefined;
     try { body = await req.json(); } catch {}
     seen.push({ method: req.method, path: url.pathname, body });
-    if (url.pathname === "/api/info") return Response.json({ id: "p1", version: "2.0" });
-    if (url.pathname === "/api/project") return Response.json([{ id: "p1", worktree: "C:/x" }]);
+    if (url.pathname === "/api/info") return Response.json({ id: "p1", version: "2.2.1" });
+    if (url.pathname === "/api/project") return Response.json([{ id: "p1", canonical: "C:/x" }]);
     if (url.pathname === "/api/session" && req.method === "GET") {
       const dir = url.searchParams.get("directory") ?? "";
       const base = [
         { id: "sess-a", title: "old title" },
         { id: "sess-b", title: "second" },
-        { id: "sess-child", title: "child", parent_id: "sess-a" },
-        { id: "sess-arch", title: "archived", archived: true },
+        { id: "sess-child", title: "child", parentID: "sess-a" },
+        { id: "sess-arch", title: "archived", time: { archived: 42 } },
         { nope: true },
       ];
-      const extra =
-        dir === "C:/code/web"
-          ? [{ id: "sess-fwd", title: "forward" }]
-          : dir === "C:\\code\\web"
-            ? [{ id: "sess-back", title: "backward" }]
-            : [];
-      return Response.json([...base, ...extra]);
+      if (dir === "C:/code/web" && !url.searchParams.has("cursor")) {
+        return Response.json({ data: base, cursor: { next: "page-2" } });
+      }
+      if (url.searchParams.get("cursor") === "page-2") return Response.json({ data: [{ id: "sess-next" }] });
+      return Response.json({ data: base });
     }
-    if (url.pathname === "/api/session" && req.method === "POST") return Response.json({ id: "sess-1" });
+    if (url.pathname === "/api/session" && req.method === "POST") return Response.json({ data: { id: "sess-1" } });
+    if (["/api/session/sess-1/agent", "/api/session/sess-1/model"].includes(url.pathname)) return new Response(null, { status: 204 });
     if (url.pathname === "/api/session/sess-a" && req.method === "PATCH") return Response.json({ id: "sess-a", title: "renamed!" });
     if (url.pathname === "/api/session/sess-1/prompt" && req.method === "POST") return new Response(null, { status: 200 });
-    if (url.pathname === "/api/session/sess-1/interrupt" && req.method === "POST") return Response.json({ ok: true });
+    if (url.pathname === "/api/session/sess-1/interrupt" && req.method === "POST") return Response.json({ interrupted: true });
     if (url.pathname === "/api/session/sess-1/revert/commit" && req.method === "POST") return Response.json({ ok: true });
     if (url.pathname === "/api/session/sess-1/diff")
-      return Response.json([
+      return Response.json({ data: [
         { file: "src/a.ts", additions: 12, deletions: 3 },
         { file: "src/b.ts", additions: 0, deletions: 7 },
-      ]);
+      ] });
     if (url.pathname === "/api/model")
       return Response.json({
-        models: [
-          { id: "nemotron-3-ultra-free", provider_id: "opencode" },
-          { id: "big-pickle", provider_id: "opencode" },
-          { id: "glm-5.3-flash", provider_id: "chatbai" },
+        data: [
+          { id: "nemotron-3-ultra-free", providerID: "opencode" },
+          { id: "big-pickle", providerID: "opencode" },
+          { id: "glm-5.3-flash", providerID: "chatbai" },
         ],
       });
-    if (url.pathname === "/api/agent") return Response.json({ agents: [{ id: "build", name: "build" }, { id: "plan", name: "plan" }] });
+    if (url.pathname === "/api/agent") return Response.json({ data: [{ id: "build", name: "build" }, { id: "plan", name: "plan" }] });
     if (url.pathname.startsWith("/api/session/sess-1/permission/")) return Response.json({ ok: true });
     return new Response("not found", { status: 404 });
   },
@@ -64,12 +63,12 @@ const authServer = Bun.serve({
   port: 0,
   async fetch(req) {
     const url = new URL(req.url);
-    const expected = "Basic " + btoa("opencode:7249abc4-ddfc-4a29-a474-b68bb65ccdcf");
+    const expected = "Basic " + btoa("opencode:unit-test-password");
     authSeen.push({ auth: req.headers.get("authorization"), path: url.pathname });
     const ok = req.headers.get("authorization") === expected;
     if (!ok) return new Response("unauthorized", { status: 401, headers: { "www-authenticate": 'Basic realm="Secure Area"' } });
-    if (url.pathname === "/api/info") return Response.json({ id: "p1" });
-    if (url.pathname === "/api/session" && req.method === "POST") return Response.json({ id: "sess-auth" });
+    if (url.pathname === "/api/info") return Response.json({ version: "2.2.1" });
+    if (url.pathname === "/api/session" && req.method === "POST") return Response.json({ data: { id: "sess-auth" } });
     return new Response("nf", { status: 404 });
   },
 });
@@ -93,17 +92,17 @@ describe("opencode auth", () => {
   });
 
   test("opencodeAuthHeaders builds Basic header from OPENCODE_PASSWORD", () => {
-    process.env.OPENCODE_PASSWORD = "7249abc4-ddfc-4a29-a474-b68bb65ccdcf";
+    process.env.OPENCODE_PASSWORD = "unit-test-password";
     const h = opencodeAuthHeaders();
-    expect(h["Authorization"]).toBe("Basic " + btoa("opencode:7249abc4-ddfc-4a29-a474-b68bb65ccdcf"));
+    expect(h["Authorization"]).toBe("Basic " + btoa("opencode:unit-test-password"));
   });
 
   test("client sends Basic auth header on requests", async () => {
-    process.env.OPENCODE_PASSWORD = "7249abc4-ddfc-4a29-a474-b68bb65ccdcf";
+    process.env.OPENCODE_PASSWORD = "unit-test-password";
     const c = new OpencodeClient({ port: authServer.port! });
     expect(await c.health()).toBe(true);
     expect(await c.createSession("C:/x")).toBe("sess-auth");
-    expect(authSeen.every((s) => s.auth === "Basic " + btoa("opencode:7249abc4-ddfc-4a29-a474-b68bb65ccdcf"))).toBe(true);
+    expect(authSeen.every((s) => s.auth === "Basic " + btoa("opencode:unit-test-password"))).toBe(true);
   });
 
   test("health returns false on 401", async () => {
@@ -134,8 +133,8 @@ describe("OpencodeClient", () => {
 
   test("ensureRunning throws after timeout on dead port", async () => {
     let spawned = 0;
-    const dead = new OpencodeClient({ port: 1, spawner: () => { spawned++; }, findPortOwner: () => null });
-    await expect(dead.ensureRunning(300)).rejects.toThrow(/did not come up/);
+    const dead = new OpencodeClient({ port: 1, spawner: () => { spawned++; }, serveBinary: ["opencode", "serve"] });
+    await expect(dead.ensureRunning(300)).rejects.toThrow(/did not start/);
     expect(spawned).toBe(1);
   });
 
@@ -144,33 +143,16 @@ describe("OpencodeClient", () => {
     expect(id).toBe("sess-1");
   });
 
-  test("prompt posts text part + model + agent to prompt endpoint", async () => {
+  test("sets the session model and agent before admitting a queued prompt", async () => {
+    seen.length = 0;
     await makeClient().prompt("sess-1", "do the thing", {
-      directory: "C:/code/web",
-      model: { providerID: "anthropic", modelID: "claude-sonnet-4" },
-      agent: "build",
+      inputId: "msg_test", model: { providerID: "anthropic", modelID: "claude-sonnet-4" }, agent: "build",
     });
-    const call = seen.find((c) => c.path === "/api/session/sess-1/prompt");
-    expect(call).toBeDefined();
-    const b = call!.body as { parts: Array<{ type: string; text: string }>; model?: unknown; agent?: string };
-    expect(b.parts[0].type).toBe("text");
-    expect(b.parts[0].text).toBe("do the thing");
-    expect(b.model).toEqual({ providerID: "anthropic", modelID: "claude-sonnet-4" });
-    expect(b.agent).toBe("build");
-  });
-
-  test("prompt passes system prompt when provided", async () => {
-    await makeClient().prompt("sess-1", "hi", { system: "you are pocket" });
-    const call = seen.filter((c) => c.path === "/api/session/sess-1/prompt").pop();
-    const b = call!.body as { system?: string };
-    expect(b.system).toBe("you are pocket");
-  });
-
-  test("prompt omits system when not provided", async () => {
-    await makeClient().prompt("sess-1", "hi");
-    const call = seen.filter((c) => c.path === "/api/session/sess-1/prompt").pop();
-    const b = call!.body as { system?: string };
-    expect(b.system).toBeUndefined();
+    expect(seen.map(({ path, body }) => [path, body])).toEqual([
+      ["/api/session/sess-1/agent", { agent: "build" }],
+      ["/api/session/sess-1/model", { model: { providerID: "anthropic", id: "claude-sonnet-4" } }],
+      ["/api/session/sess-1/prompt", { id: "msg_test", text: "do the thing", delivery: "queue" }],
+    ]);
   });
 
   test("abort and undo hit their endpoints", async () => {
@@ -204,13 +186,13 @@ describe("OpencodeClient", () => {
 
   test("replyPermission posts response to permission endpoint", async () => {
     await makeClient().replyPermission("sess-1", "perm-9", "once");
-    const call = seen.find((c) => c.path === "/api/session/sess-1/permission/perm-9");
+    const call = seen.find((c) => c.path === "/api/session/sess-1/permission/perm-9/reply");
     expect(call).toBeDefined();
-    expect((call!.body as { response: string }).response).toBe("once");
+    expect((call!.body as { decision: string }).decision).toBe("once");
   });
 
   test("listSessions normalizes rows and drops malformed", async () => {
-    const rows = await makeClient().listSessions();
+    const rows = await makeClient().listSessions("C:/other");
     expect(rows).toEqual([
       { id: "sess-a", title: "old title" },
       { id: "sess-b", title: "second" },
@@ -225,14 +207,9 @@ describe("OpencodeClient", () => {
     expect((call!.body as { title?: string }).title).toBe("renamed!");
   });
 
-  test("listSessions merges separator-variant queries", async () => {
+  test("listSessions follows pagination and filters child and archived sessions", async () => {
     const rows = await makeClient().listSessions("C:/code/web");
-    const ids = rows.map((r) => r.id);
-    expect(ids).toContain("sess-fwd");
-    expect(ids).toContain("sess-back");
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).not.toContain("sess-child");
-    expect(ids).not.toContain("sess-arch");
+    expect(rows.map((row) => row.id)).toEqual(["sess-a", "sess-b", "sess-next"]);
   });
 
   test("listProjects returns worktree list", async () => {
@@ -242,55 +219,9 @@ describe("OpencodeClient", () => {
   });
 });
 
-describe("ensureRunning self-heal (auth mismatch)", () => {
-  test("kills stale opencode serve with wrong creds, spawns fresh, boots healthy", async () => {
-    const stale = Bun.serve({
-      port: 0,
-      fetch() {
-        return new Response("unauthorized", { status: 401, headers: { "www-authenticate": 'Basic realm="Secure Area"' } });
-      },
-    });
-    const port = stale.port!;
-    let healthy: { stop: (force?: boolean) => void } | undefined;
-    const killed: number[] = [];
-    let spawned = 0;
-    const c = new OpencodeClient({
-      port,
-      spawner: () => {
-        spawned++;
-        stale.stop(true);
-        healthy = Bun.serve({ port, fetch() { return Response.json({ id: "p1" }); } });
-      },
-      findPortOwner: () => ({ pid: 4242, image: "opencode.exe" }),
-      killPid: (pid) => { killed.push(pid); stale.stop(true); },
-    });
-    await c.ensureRunning(5000);
-    expect(killed).toEqual([4242]);
-    expect(spawned).toBe(1);
-    healthy?.stop(true);
-  }, 10000);
-
-  test("refuses to kill a foreign port owner", async () => {
-    let killed = 0;
-    let spawned = 0;
-    const c = new OpencodeClient({
-      port: authServer.port!,
-      spawner: () => { spawned++; },
-      findPortOwner: () => ({ pid: 7, image: "chrome.exe" }),
-      killPid: () => { killed++; },
-    });
-    await expect(c.ensureRunning(1000)).rejects.toThrow(/not opencode/i);
-    expect(killed).toBe(0);
-    expect(spawned).toBe(0);
-  });
-
-  test("throws clear error when 401 port has no visible owner", async () => {
-    const c = new OpencodeClient({
-      port: authServer.port!,
-      spawner: () => {},
-      findPortOwner: () => null,
-      killPid: () => {},
-    });
-    await expect(c.ensureRunning(300)).rejects.toThrow(/no process was found|credentials/i);
-  });
+test("ensureRunning reports rejected credentials without spawning a replacement", async () => {
+  let spawned = false;
+  const client = new OpencodeClient({ port: authServer.port!, spawner: () => { spawned = true; } });
+  await expect(client.ensureRunning()).rejects.toThrow("rejected credentials");
+  expect(spawned).toBe(false);
 });

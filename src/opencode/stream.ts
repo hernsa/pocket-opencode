@@ -66,6 +66,7 @@ export class StreamRenderer {
 export interface OcEvent {
   type: string;
   properties?: unknown;
+  data?: unknown;
 }
 
 export interface EventSubscription {
@@ -75,14 +76,16 @@ export interface EventSubscription {
 export function subscribeEvents(
   port: number,
   onEvent: (e: OcEvent) => void,
-  opts?: { headers?: Record<string, string>; directory?: string }
+  opts?: { headers?: Record<string, string>; onDisconnect?: () => void }
 ): EventSubscription {
-  let stopped = false;
+  const lifetime = new AbortController();
   void (async () => {
-    while (!stopped) {
+    while (!lifetime.signal.aborted) {
+      let connected = false;
       try {
-        const dir = opts?.directory ? `?directory=${encodeURIComponent(opts.directory)}` : "";
-        const res = await fetch(`http://127.0.0.1:${port}/event${dir}`, {
+        const res = await fetch(`http://127.0.0.1:${port}/api/event`, {
+          signal: lifetime.signal,
+          redirect: "error",
           headers: { accept: "text/event-stream", ...(opts?.headers ?? {}) },
         });
         if (!res.ok || !res.body) throw new Error(`event stream status ${res.status}`);
@@ -108,6 +111,7 @@ export function subscribeEvents(
             if (dataLines.length === 0) continue;
             try {
               const parsed = JSON.parse(dataLines.join("\n")) as OcEvent;
+              if (parsed?.type === "server.connected") connected = true;
               if (parsed && typeof parsed.type === "string") onEvent(parsed);
             } catch {
               // non-JSON frame — ignore
@@ -117,8 +121,10 @@ export function subscribeEvents(
       } catch {
         // connection failed or dropped — fall through to backoff
       }
-      if (!stopped) await Bun.sleep(2000);
+      if (lifetime.signal.aborted) break;
+      if (connected) opts?.onDisconnect?.();
+      await Bun.sleep(2000);
     }
   })();
-  return { unsubscribe: () => { stopped = true; } };
+  return { unsubscribe: () => lifetime.abort() };
 }
